@@ -1,0 +1,248 @@
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import mean_squared_error, r2_score
+import tensorflow as tf
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import Dense
+from tensorflow.keras.optimizers import Adam
+import warnings
+warnings.filterwarnings('ignore')
+
+class GreyWolfOptimizer:
+    def __init__(self, n_wolves=10, max_iter=100, dim=None):
+        self.n_wolves = n_wolves
+        self.max_iter = max_iter
+        self.dim = dim
+        self.alpha_pos = None
+        self.beta_pos = None
+        self.delta_pos = None
+        self.alpha_score = float('inf')
+        self.beta_score = float('inf')
+        self.delta_score = float('inf')
+        self.positions = None
+        
+    def initialize_positions(self, bounds):
+        self.positions = np.random.uniform(bounds[0], bounds[1], 
+                                         (self.n_wolves, self.dim))
+        
+    def update_position(self, a, bounds):
+        for i in range(self.n_wolves):
+            for j in range(self.dim):
+                r1 = np.random.random()
+                r2 = np.random.random()
+                
+                A1 = 2 * a * r1 - a
+                C1 = 2 * r2
+                
+                D_alpha = abs(C1 * self.alpha_pos[j] - self.positions[i][j])
+                X1 = self.alpha_pos[j] - A1 * D_alpha
+                
+                r1 = np.random.random()
+                r2 = np.random.random()
+                
+                A2 = 2 * a * r1 - a
+                C2 = 2 * r2
+                
+                D_beta = abs(C2 * self.beta_pos[j] - self.positions[i][j])
+                X2 = self.beta_pos[j] - A2 * D_beta
+                
+                r1 = np.random.random()
+                r2 = np.random.random()
+                
+                A3 = 2 * a * r1 - a
+                C3 = 2 * r2
+                
+                D_delta = abs(C3 * self.delta_pos[j] - self.positions[i][j])
+                X3 = self.delta_pos[j] - A3 * D_delta
+                
+                new_position = (X1 + X2 + X3) / 3
+                
+                # Ensure the new position is within bounds
+                new_position = np.clip(new_position, bounds[0], bounds[1])
+                self.positions[i][j] = new_position
+                
+    def optimize(self, objective_func, bounds):
+        self.dim = len(bounds)
+        self.initialize_positions(bounds)
+        
+        convergence_curve = []
+        
+        for iter in range(self.max_iter):
+            a = 2 - iter * (2 / self.max_iter)  # a decreases linearly from 2 to 0
+            
+            # Evaluate objective function for each wolf
+            scores = []
+            for i in range(self.n_wolves):
+                score = objective_func(self.positions[i])
+                scores.append(score)
+                
+                # Update alpha, beta, delta
+                if score < self.alpha_score:
+                    self.alpha_score = score
+                    self.alpha_pos = self.positions[i].copy()
+                elif score < self.beta_score:
+                    self.beta_score = score
+                    self.beta_pos = self.positions[i].copy()
+                elif score < self.delta_score:
+                    self.delta_score = score
+                    self.delta_pos = self.positions[i].copy()
+            
+            self.update_position(a, bounds)
+            convergence_curve.append(self.alpha_score)
+            
+            if iter % 20 == 0:
+                print(f'Iteration {iter}, Best Score: {self.alpha_score:.4f}')
+                
+        return self.alpha_pos, self.alpha_score, convergence_curve
+
+class ANNWithGWO:
+    def __init__(self, n_features, n_wolves=15, max_iter=50):
+        self.n_features = n_features
+        self.n_wolves = n_wolves
+        self.max_iter = max_iter
+        self.scaler_X = StandardScaler()
+        self.scaler_y = StandardScaler()
+        self.best_params = None
+        self.model = None
+        
+    def create_ann(self, params):
+        """Create ANN model with given parameters"""
+        n_neurons1 = int(params[0])
+        n_neurons2 = int(params[1])
+        learning_rate = params[2]
+        activation1 = 'relu' if params[3] > 0.5 else 'tanh'
+        activation2 = 'relu' if params[4] > 0.5 else 'tanh'
+        
+        model = Sequential([
+            Dense(n_neurons1, activation=activation1, input_shape=(self.n_features,)),
+            Dense(n_neurons2, activation=activation2),
+            Dense(1, activation='linear')
+        ])
+        
+        model.compile(optimizer=Adam(learning_rate=learning_rate),
+                     loss='mse', metrics=['mae'])
+        return model
+    
+    def objective_function(self, params):
+        """Objective function for GWO optimization"""
+        try:
+            # Parameter bounds
+            n_neurons1 = max(8, min(128, int(params[0])))
+            n_neurons2 = max(4, min(64, int(params[1])))
+            learning_rate = max(0.0001, min(0.01, params[2]))
+            
+            # Create and train model
+            model = self.create_ann([n_neurons1, n_neurons2, learning_rate, params[3], params[4]])
+            
+            # Early stopping to prevent overfitting
+            history = model.fit(self.X_train_scaled, self.y_train_scaled,
+                              epochs=50, batch_size=16, verbose=0,
+                              validation_split=0.2)
+            
+            # Use validation loss as objective value
+            val_loss = min(history.history['val_loss'])
+            return val_loss
+            
+        except:
+            return float('inf')
+    
+    def fit(self, X_train, y_train):
+        """Train the model with GWO optimization"""
+        # Scale the data
+        self.X_train_scaled = self.scaler_X.fit_transform(X_train)
+        self.y_train_scaled = self.scaler_y.fit_transform(y_train.reshape(-1, 1)).flatten()
+        
+        # Define parameter bounds for GWO
+        # [n_neurons_layer1, n_neurons_layer2, learning_rate, activation1, activation2]
+        bounds = [
+            (8, 128),    # n_neurons_layer1
+            (4, 64),     # n_neurons_layer2  
+            (0.0001, 0.01),  # learning_rate
+            (0, 1),      # activation1 (0:tanh, 1:relu)
+            (0, 1)       # activation2 (0:tanh, 1:relu)
+        ]
+        
+        print("Starting Grey Wolf Optimization for ANN...")
+        gwo = GreyWolfOptimizer(n_wolves=self.n_wolves, max_iter=self.max_iter)
+        best_params, best_score, convergence = gwo.optimize(self.objective_function, bounds)
+        
+        print(f"\nBest validation loss: {best_score:.4f}")
+        print(f"Best parameters:")
+        print(f"  Neurons Layer 1: {int(best_params[0])}")
+        print(f"  Neurons Layer 2: {int(best_params[1])}")
+        print(f"  Learning Rate: {best_params[2]:.6f}")
+        print(f"  Activation 1: {'relu' if best_params[3] > 0.5 else 'tanh'}")
+        print(f"  Activation 2: {'relu' if best_params[4] > 0.5 else 'tanh'}")
+        
+        self.best_params = best_params
+        
+        # Train final model with best parameters
+        self.model = self.create_ann(best_params)
+        history = self.model.fit(self.X_train_scaled, self.y_train_scaled,
+                               epochs=100, batch_size=16, verbose=0,
+                               validation_split=0.2)
+        
+        return history, convergence
+    
+    def predict(self, X_test):
+        """Make predictions on test data"""
+        X_test_scaled = self.scaler_X.transform(X_test)
+        y_pred_scaled = self.model.predict(X_test_scaled, verbose=0)
+        y_pred = self.scaler_y.inverse_transform(y_pred_scaled)
+        return y_pred.flatten()
+
+def main():
+    # Load dataset
+    print("Loading Streamflow dataset...")
+    try:
+        data = pd.read_csv('Streamflow.csv')
+    except FileNotFoundError:
+        print("Error: Streamflow.csv file not found!")
+        return
+    
+    print(f"Dataset shape: {data.shape}")
+    
+    # Separate features and target
+    X = data.iloc[:, :-1].values  # First 11 columns as features
+    y = data.iloc[:, -1].values   # Last column as target
+    
+    print(f"Features shape: {X.shape}")
+    print(f"Target shape: {y.shape}")
+    
+    # Split data into train and test sets (70% train, 30% test)
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.3, random_state=42)
+    
+    print(f"Training set: {X_train.shape[0]} samples")
+    print(f"Test set: {X_test.shape[0]} samples")
+    
+    # Initialize and train ANN with GWO
+    ann_gwo = ANNWithGWO(n_features=X_train.shape[1], n_wolves=15, max_iter=50)
+    
+    # Train the model
+    history, convergence = ann_gwo.fit(X_train, y_train)
+    
+    # Make predictions
+    y_pred = ann_gwo.predict(X_test)
+    
+    # Calculate metrics
+    mse = mean_squared_error(y_test, y_pred)
+    rmse = np.sqrt(mse)
+    r2 = r2_score(y_test, y_pred)
+    
+    print("\n" + "="*50)
+    print("FINAL RESULTS")
+    print("="*50)
+    print(f"Mean Squared Error (MSE): {mse:.4f}")
+    print(f"Root Mean Squared Error (RMSE): {rmse:.4f}")
+    print(f"R² Score: {r2:.4f}")
+    
+    # Print some sample predictions
+    print("\nSample Predictions vs Actual:")
+    print("Predicted\tActual")
+    for i in range(min(10, len(y_test))):
+        print(f"{y_pred[i]:.2f}\t\t{y_test[i]:.2f}")
+
+if __name__ == "__main__":
+    main()
